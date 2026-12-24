@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Arquitectura – Microservicios Banco</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body{font-family:system-ui,Segoe UI,sans-serif;max-width:1000px;margin:2rem auto;padding:0 1rem;color:#1f2937;line-height:1.55}
+  h1{border-bottom:3px solid #2563eb;padding-bottom:.3rem}
+  h2{margin-top:2.5rem;color:#1d4ed8}
+  .card{background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:1rem;margin:1rem 0;overflow-x:auto}
+  .note{background:#fffbeb;border-left:4px solid #f59e0b;padding:.6rem 1rem;margin:1rem 0}
+  table{border-collapse:collapse;width:100%}th,td{border:1px solid #cbd5e1;padding:.4rem .6rem;text-align:left}th{background:#e2e8f0}
+  code{background:#e2e8f0;padding:1px 5px;border-radius:4px}
+</style>
+</head>
+<body>
+<h1>Arquitectura del proyecto: Microservicios Banco</h1>
+<p>Sistema bancario de ejemplo con Spring Boot: cuentas, autenticación JWT y transferencias asíncronas mediante Kafka (patrón Outbox + consumidores idempotentes).</p>
+
+<h2>1. Vista general (contenedores)</h2>
+<div class="card"><pre class="mermaid">
+flowchart LR
+  U([Cliente / Postman]) -->|HTTP :8080| GW[api-gateway<br/>Spring Cloud Gateway]
+  GW -->|/api/v1/auth/**<br/>/api/v1/cuentas/**<br/>Retry x2 en GET| CS[cuentas-service :8081]
+  GW -->|/api/v1/transferencias/**| TS[transferencias-service :8082]
+  CS --- DB1[(MySQL cuentas_db<br/>:3307)]
+  TS --- DB2[(MySQL transferencias_db<br/>:3308)]
+  TS -- "transferencias.solicitadas" --> K{{Kafka :9092}}
+  K -- "transferencias.solicitadas" --> CS
+  CS -- "transferencias.resultados" --> K
+  K -- "transferencias.resultados" --> TS
+  CS -.trazas.-> Z[Zipkin :9411]
+  TS -.trazas.-> Z
+  GW -.trazas.-> Z
+  KUI[Kafka UI :8090] -.observa.-> K
+</pre></div>
+<p>Cada servicio tiene su <strong>propia base de datos</strong> (no comparten tablas). Se comunican solo por HTTP (a través del gateway) y por eventos Kafka. Todo se levanta con <code>compose.yaml</code>.</p>
+
+<h2>2. Autenticación y autorización (JWT)</h2>
+<div class="card"><pre class="mermaid">
+sequenceDiagram
+  actor C as Cliente
+  participant GW as api-gateway
+  participant CS as cuentas-service
+  participant TS as transferencias-service
+  C->>GW: POST /api/v1/auth/login {username, password}
+  GW->>CS: reenvía
+  CS->>CS: AuthenticationManager + BCrypt
+  CS-->>C: JWT (HS256, 15 min, claim "roles")
+  C->>GW: POST /api/v1/transferencias (Bearer JWT)
+  GW->>TS: reenvía con el header Authorization
+  TS->>TS: valida firma con el MISMO jwt.secret
+  TS->>TS: roles → ROLE_CLIENTE / ROLE_ADMIN
+  Note over CS,TS: Ambos servicios son "resource servers" y comparten JWT_SECRET.<br/>El usuario sale del token (auth.getName()), nunca del body.
+</pre></div>
+<table>
+<tr><th>Rol</th><th>Puede</th></tr>
+<tr><td>CLIENTE</td><td>Operar con sus cuentas y transferencias (<code>/api/v1/**</code>)</td></tr>
+<tr><td>ADMIN</td><td>Todo lo anterior + <code>/cuentas/{n}/interes</code> y <code>/actuator/metrics</code></td></tr>
+<tr><td>Público</td><td><code>POST /auth/login</code> y <code>/actuator/health</code></td></tr>
+</table>
+
+<h2>3. Flujo principal: transferencia asíncrona</h2>
+<div class="card"><pre class="mermaid">
+sequenceDiagram
+  actor C as Cliente
+  participant TS as transferencias-service
+  participant DB2 as BD transferencias
+  participant R as OutboxRelay (cada 1 s)
+  participant K as Kafka
+  participant CS as cuentas-service (SolicitudesListener)
+  participant EX as EjecutorTransferencias
+  participant DB1 as BD cuentas
+
+  C->>TS: POST /transferencias {origen, destino, monto}
+  rect rgb(219,234,254)
+  Note over TS,DB2: UNA sola transacción
+  TS->>DB2: INSERT transferencia (PENDIENTE)
+  TS->>DB2: INSERT outbox_evento
+  end
+  TS-->>C: 202 Accepted + Location /transferencias/{id}
+  R->>DB2: lee eventos sin publicar (top 50)
+  R->>K: send(transferencias.solicitadas) y espera ACK
+  R->>DB2: marca publicado_en
+  K->>CS: transferencias.solicitadas
+  CS->>EX: ejecutar(solicitud)
+  rect rgb(220,252,231)
+  Note over EX,DB1: UNA sola transacción
+  EX->>DB1: ¿ya existe transferencia_procesada?
+  EX->>DB1: retirar(origen) + depositar(destino)
+  EX->>DB1: INSERT transferencia_procesada
+  end
+  CS->>K: send(transferencias.resultados)
+  K->>TS: transferencias.resultados (ResultadoListener)
+  TS->>DB2: estado → COMPLETADA o FALLIDA(motivo)
+  C->>TS: GET /transferencias/{id}
+  TS-->>C: estado actual
+</pre></div>
+
+<h2>4. Estados de una transferencia</h2>
+<div class="card"><pre class="mermaid">
+stateDiagram-v2
+  [*] --> PENDIENTE: POST /transferencias
+  PENDIENTE --> COMPLETADA: resultado exitoso
+  PENDIENTE --> FALLIDA: cuenta inexistente,<br/>no es del usuario<br/>o saldo insuficiente
+  COMPLETADA --> [*]
+  FALLIDA --> [*]
+  note right of PENDIENTE
+    Un resultado duplicado se ignora
+    si el estado ya no es PENDIENTE
+  end note
+</pre></div>
+
+<h2>5. Garantías de fiabilidad</h2>
+<div class="card"><pre class="mermaid">
+flowchart TB
+  subgraph Productor["transferencias-service"]
+    A[Guardar transferencia] --> B[Guardar en tabla outbox]
+    B --> C{{Misma transacción}}
+    C --> D[OutboxRelay publica]
+    D -->|Kafka caído| E[Reintenta en 1 s<br/>no pierde eventos]
+  end
+  subgraph Consumidor["cuentas-service"]
+    F[Llega mensaje] --> G{¿Existe en<br/>transferencias_procesadas?}
+    G -- Sí --> H[Devuelve el MISMO resultado<br/>sin mover dinero]
+    G -- No --> I[Mueve dinero y registra<br/>en la misma transacción]
+  end
+  D --> F
+</pre></div>
+<ul>
+  <li><strong>Outbox</strong>: evita el problema de "guardé en BD pero no pude publicar" (o al revés).</li>
+  <li><strong>Idempotencia</strong>: Kafka entrega <em>al menos una vez</em>; la tabla <code>transferencias_procesadas</code> impide duplicar el movimiento de dinero.</li>
+  <li><strong>Clave del mensaje = id de la transferencia</strong>: mantiene el orden por partición (topics con 3 particiones).</li>
+</ul>
+
+<h2>6. Dominio de cuentas-service</h2>
+<div class="card"><pre class="mermaid">
+classDiagram
+  class Usuario { username; password(BCrypt); rol }
+  class Cuenta { id; titular; numero; saldo; fechaApertura; depositar(); retirar(); getCategoria() }
+  class Movimiento { tipo; monto; fecha }
+  class TransferenciaProcesada { transferenciaId; exitosa; motivo }
+  class Categoria { &lt;&lt;enum&gt;&gt; PREMIUM; ESTANDAR; BASICA }
+  class Rol { &lt;&lt;enum&gt;&gt; CLIENTE; ADMIN }
+  class CalculadoraInteres { &lt;&lt;interface&gt;&gt; tasa(cuenta); calcular(cuenta) }
+  class CalculadoraTasaFija { 5% @Primary }
+  class CalculadoraPorCategoria { 6% / 3% / 0% }
+  Usuario "1" --> "*" Cuenta : propietario
+  Cuenta "1" *-- "*" Movimiento : historial
+  Cuenta ..> Categoria : según saldo
+  Usuario ..> Rol
+  CalculadoraInteres &lt;|.. CalculadoraTasaFija
+  CalculadoraInteres &lt;|.. CalculadoraPorCategoria
+</pre></div>
+<table>
+<tr><th>Categoría</th><th>Saldo</th><th>Interés (por categoría)</th></tr>
+<tr><td>PREMIUM</td><td>≥ 5000</td><td>6 %</td></tr>
+<tr><td>ESTANDAR</td><td>≥ 1000</td><td>3 %</td></tr>
+<tr><td>BASICA</td><td>&lt; 1000</td><td>0 %</td></tr>
+</table>
+<p>Hoy la calculadora activa es <code>CalculadoraTasaFija</code> (5 %) por estar marcada <code>@Primary</code>.</p>
+
+<h2>7. Capas internas de cada servicio</h2>
+<div class="card"><pre class="mermaid">
+flowchart LR
+  REQ([HTTP]) --> SEC[Filtro JWT<br/>SecurityConfig]
+  SEC --> CTL[Controller<br/>DTO + @Valid]
+  CTL --> SVC[Service<br/>@Transactional]
+  SVC --> REPO[Repository JPA]
+  REPO --> DB[(MySQL + Flyway)]
+  SVC -. publishEvent .-> EVT[MovimientoRegistradoEvent]
+  EVT -. AFTER_COMMIT .-> AUD[AuditoriaListener<br/>log de auditoría]
+  CTL -. excepciones .-> ERR[ManejadorGlobalErrores]
+  SEC -. 401/403 .-> ERR
+</pre></div>
+
+<h2>8. Observabilidad y despliegue</h2>
+<div class="card"><pre class="mermaid">
+flowchart LR
+  subgraph Docker Compose
+    GW[api-gateway] --> CS[cuentas-service]
+    GW --> TS[transferencias-service]
+    CS --> M1[(mysql)]
+    TS --> M2[(mysql-transferencias)]
+    CS & TS --> KF{{kafka}}
+    KUI[kafka-ui]-->KF
+    ZP[zipkin]
+  end
+  CS & TS & GW -. traceId .-> ZP
+  PROF["Perfiles: dev (localhost, valores por defecto)<br/>prod (todo por variables de entorno, logs JSON ECS)"]
+</pre></div>
+<ul>
+  <li>Trazas distribuidas con Micrometer Tracing → Zipkin (el traceId viaja también por Kafka).</li>
+  <li>Métricas: <code>transferencias.solicitadas</code> y <code>transferencias.finalizadas{estado}</code>.</li>
+  <li>Migraciones de esquema con Flyway (<code>ddl-auto=validate</code>).</li>
+</ul>
+
+<h2>9. Código legado: llamada síncrona con Circuit Breaker</h2>
+<div class="note">
+  <code>CuentasRestClientAdapter</code> (implementa <code>CuentasClient</code>) llama por REST a cuentas-service con timeouts (2 s / 5 s) y un Circuit Breaker Resilience4j (ventana 5, abre al 50 % de fallos, 20 s abierto). Actualmente <strong>nadie lo usa</strong>: <code>TransferenciaService</code> ya funciona con Outbox + Kafka. Es el diseño síncrono anterior; puede borrarse o conservarse como referencia.
+</div>
+<div class="card"><pre class="mermaid">
+stateDiagram-v2
+  [*] --> CERRADO
+  CERRADO --> ABIERTO: ≥50 % fallos en las últimas 5 llamadas
+  ABIERTO --> SEMIABIERTO: pasan 20 s
+  SEMIABIERTO --> CERRADO: 2 llamadas de prueba OK
+  SEMIABIERTO --> ABIERTO: fallan
+</pre></div>
+
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({startOnLoad:true,theme:"default",securityLevel:"loose"});
+</script>
+</body>
+</html>

@@ -1,0 +1,37 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: api-gateway
+  reactor:
+    context-propagation: auto   # para que el traceId salga en los logs del gateway (WebFlux)
+  cloud:
+    gateway:
+      server:
+        webflux:
+          routes:
+            - id: cuentas
+              uri: ${CUENTAS_URL:http://localhost:8081}
+              predicates:
+                - Path=/api/v1/auth/**,/api/v1/cuentas/**
+              filters:
+                - name: Retry
+                  args:
+                    retries: 2
+                    methods: GET
+                    series: SERVER_ERROR
+
+            - id: transferencias
+              uri: ${TRANSFERENCIAS_URL:http://localhost:8082}
+              predicates:
+                - Path=/api/v1/transferencias/**
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  tracing:
+    sampling:
+      probability: 1.0
