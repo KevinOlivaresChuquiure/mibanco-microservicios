@@ -1,5 +1,6 @@
 package com.mibanco.cuentas_service.dto;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.math.BigDecimal;
 
 import jakarta.validation.constraints.DecimalMax;
@@ -8,6 +9,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 
 public record AbonoRequest(
+        @Schema(description = "Monto a abonar", example = "150.00")
         @NotNull(message = "El monto es obligatorio")
         @Positive(message = "El monto debe ser mayor que cero")
         @DecimalMax(value = "50000", message = "El monto no puede superar 50 000 por operación")

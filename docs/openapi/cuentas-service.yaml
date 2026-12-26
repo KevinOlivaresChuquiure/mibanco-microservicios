@@ -1,0 +1,532 @@
+openapi: 3.1.0
+info:
+  title: API de Cuentas - MiBanco
+  description: "Apertura de cuentas, consultas y movimientos."
+  version: v1
+servers:
+- url: http://localhost:8081
+  description: Generated server url
+security:
+- bearerAuth: []
+tags:
+- name: Cuentas
+  description: "Apertura, consulta y movimientos de cuentas"
+- name: Autenticación
+  description: Inicio de sesión
+paths:
+  /api/v1/cuentas:
+    get:
+      tags:
+      - Cuentas
+      summary: Listar cuentas
+      description: "Un CLIENTE ve solo sus cuentas; un ADMIN, todas. Los filtros son\
+        \ opcionales."
+      operationId: listar
+      parameters:
+      - name: categoria
+        in: query
+        description: Filtra por categoría
+        required: false
+        schema:
+          type: string
+          enum:
+          - PREMIUM
+          - ESTANDAR
+          - BASICA
+      - name: saldoMinimo
+        in: query
+        description: Solo cuentas con este saldo o más
+        required: false
+        schema:
+          type: number
+        example: 5000
+      responses:
+        "200":
+          description: Lista de cuentas; vacía si ninguna cumple los filtros
+          content:
+            '*/*':
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/CuentaResponse"
+        "400":
+          description: Valor de filtro no válido
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Falta el token o no es válido
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+    post:
+      tags:
+      - Cuentas
+      summary: Abrir una cuenta
+      description: La cuenta queda a nombre del usuario del token.
+      operationId: abrir
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AbrirCuentaRequest"
+        required: true
+      responses:
+        "201":
+          description: Cuenta creada; la cabecera Location indica su URL
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/CuentaResponse"
+        "400":
+          description: Campos inválidos o cuerpo ilegible
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "409":
+          description: Conflicto con los datos existentes
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Falta el token o no es válido
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+  /api/v1/cuentas/{numero}/movimientos:
+    get:
+      tags:
+      - Cuentas
+      summary: Listar movimientos
+      description: Un CLIENTE solo puede ver los de sus cuentas. El filtro por tipo
+        es opcional.
+      operationId: movimientos
+      parameters:
+      - name: numero
+        in: path
+        description: Número de cuenta
+        required: true
+        schema:
+          type: string
+        example: "001"
+      - name: tipo
+        in: query
+        description: Filtra por tipo de movimiento
+        required: false
+        schema:
+          type: string
+          enum:
+          - DEPOSITO
+          - RETIRO
+      responses:
+        "200":
+          description: Movimientos de la cuenta
+          content:
+            '*/*':
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/MovimientoResponse"
+        "400":
+          description: Tipo de movimiento no válido
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "404":
+          description: La cuenta no existe o no pertenece al usuario
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Falta el token o no es válido
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+    post:
+      tags:
+      - Cuentas
+      summary: Registrar un depósito o retiro
+      description: "Un CLIENTE solo puede operar sus propias cuentas; un ADMIN, cualquiera."
+      operationId: registrarMovimiento
+      parameters:
+      - name: numero
+        in: path
+        description: Número de cuenta
+        required: true
+        schema:
+          type: string
+        example: "001"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MovimientoRequest"
+        required: true
+      responses:
+        "201":
+          description: Movimiento registrado
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/MovimientoResponse"
+        "400":
+          description: Campos inválidos o cuerpo ilegible
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "404":
+          description: La cuenta no existe o no pertenece al usuario
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "422":
+          description: Saldo insuficiente para el retiro
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Falta el token o no es válido
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+  /api/v1/cuentas/{numero}/abonos:
+    post:
+      tags:
+      - Cuentas
+      summary: Abonar en una cuenta
+      description: "Acredita en cualquier cuenta existente, aunque sea de otra persona."
+      operationId: abonar
+      parameters:
+      - name: numero
+        in: path
+        description: Número de cuenta
+        required: true
+        schema:
+          type: string
+        example: "001"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AbonoRequest"
+        required: true
+      responses:
+        "201":
+          description: Abono registrado
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/MovimientoResponse"
+        "400":
+          description: Campos inválidos o cuerpo ilegible
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "404":
+          description: La cuenta de destino no existe
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Falta el token o no es válido
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+  /api/v1/auth/login:
+    post:
+      tags:
+      - Autenticación
+      summary: Iniciar sesión
+      description: Devuelve un JWT válido por 15 minutos.
+      operationId: login
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+        required: true
+      responses:
+        "200":
+          description: Credenciales correctas
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/TokenResponse"
+        "400":
+          description: "Falta el usuario o la contraseña, o el cuerpo es ilegible"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Credenciales incorrectas
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+      security: []
+  /api/v1/saludo:
+    get:
+      tags:
+      - saludo-controller
+      operationId: saludar
+      responses:
+        "200":
+          description: OK
+          content:
+            '*/*':
+              schema:
+                type: string
+  /api/v1/cuentas/{numero}:
+    get:
+      tags:
+      - Cuentas
+      summary: Consultar una cuenta
+      description: "Un CLIENTE solo puede consultar sus propias cuentas; un ADMIN,\
+        \ cualquiera."
+      operationId: buscar
+      parameters:
+      - name: numero
+        in: path
+        description: Número de cuenta
+        required: true
+        schema:
+          type: string
+        example: "001"
+      responses:
+        "200":
+          description: La cuenta existe y el usuario puede verla
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/CuentaResponse"
+        "404":
+          description: La cuenta no existe o no pertenece al usuario
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Falta el token o no es válido
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+  /api/v1/cuentas/{numero}/interes:
+    get:
+      tags:
+      - Cuentas
+      summary: Calcular el interés
+      description: Solo para el rol ADMIN.
+      operationId: interes
+      parameters:
+      - name: numero
+        in: path
+        description: Número de cuenta
+        required: true
+        schema:
+          type: string
+        example: "001"
+      responses:
+        "200":
+          description: "Saldo, tasa e interés calculado"
+          content:
+            '*/*':
+              schema:
+                $ref: "#/components/schemas/InteresResponse"
+        "403":
+          description: El usuario no tiene el rol ADMIN
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "404":
+          description: La cuenta no existe
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Falta el token o no es válido
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+components:
+  schemas:
+    AbrirCuentaRequest:
+      type: object
+      properties:
+        titular:
+          type: string
+          description: Nombre del titular
+          example: Kevin Olivares
+          minLength: 1
+        saldoInicial:
+          type: number
+          description: Saldo con el que se abre la cuenta
+          example: 1000.0
+          minimum: 0
+      required:
+      - saldoInicial
+      - titular
+    ProblemDetail:
+      type: object
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+          format: int32
+        detail:
+          type: string
+        instance:
+          type: string
+          format: uri
+        properties:
+          type: object
+          additionalProperties: {}
+    CuentaResponse:
+      type: object
+      properties:
+        numero:
+          type: string
+          description: Número de cuenta
+          example: "001"
+        titular:
+          type: string
+          description: Nombre del titular
+          example: Kevin Olivares
+        saldo:
+          type: number
+          description: Saldo disponible
+          example: 1000.0
+        categoria:
+          type: string
+          description: Se calcula a partir del saldo
+          enum:
+          - PREMIUM
+          - ESTANDAR
+          - BASICA
+          example: ESTANDAR
+        fechaApertura:
+          type: string
+          format: date-time
+          description: Fecha y hora de apertura
+        moneda:
+          type: string
+          description: Código de la moneda
+          example: PEN
+    MovimientoRequest:
+      type: object
+      properties:
+        tipo:
+          type: string
+          description: Tipo de movimiento
+          enum:
+          - DEPOSITO
+          - RETIRO
+          example: DEPOSITO
+        monto:
+          type: number
+          description: Monto del movimiento
+          example: 150.0
+          exclusiveMinimum: 0
+          maximum: 50000
+      required:
+      - monto
+      - tipo
+    MovimientoResponse:
+      type: object
+      properties:
+        tipo:
+          type: string
+          description: Tipo de movimiento
+          enum:
+          - DEPOSITO
+          - RETIRO
+          example: DEPOSITO
+        monto:
+          type: number
+          description: Monto del movimiento
+          example: 150.0
+    AbonoRequest:
+      type: object
+      properties:
+        monto:
+          type: number
+          description: Monto a abonar
+          example: 150.0
+          exclusiveMinimum: 0
+          maximum: 50000
+      required:
+      - monto
+    LoginRequest:
+      type: object
+      properties:
+        username:
+          type: string
+          description: Nombre de usuario
+          minLength: 1
+        password:
+          type: string
+          format: password
+          description: Contraseña
+          minLength: 1
+      required:
+      - password
+      - username
+    TokenResponse:
+      type: object
+      properties:
+        token:
+          type: string
+          description: JWT que se envía en la cabecera Authorization
+        tipo:
+          type: string
+          description: Tipo de token
+          example: Bearer
+        expiraEnSegundos:
+          type: integer
+          format: int64
+          description: Segundos de validez del token
+    InteresResponse:
+      type: object
+      properties:
+        numero:
+          type: string
+          description: Número de cuenta
+          example: "001"
+        saldo:
+          type: number
+          description: Saldo usado para el cálculo
+          example: 1000.0
+        tasa:
+          type: number
+          description: Tasa aplicada
+        interes:
+          type: number
+          description: Interés calculado
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT

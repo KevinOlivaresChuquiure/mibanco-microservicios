@@ -40,6 +40,8 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.POST, "/api/v1/auth/login").permitAll()
                 .requestMatchers("/actuator/health/**").permitAll()   // lo consultan Docker y Azure sin token
                 .requestMatchers("/api/v1/**").hasAnyRole("CLIENTE", "ADMIN")
+                .requestMatchers("/v3/api-docs", "/v3/api-docs/**", "/v3/api-docs.yaml",
+                                 "/swagger-ui/**", "/swagger-ui.html").permitAll()
                 .anyRequest().denyAll()
             )
             // oauth2ResourceServer: token inválido o vencido. exceptionHandling: sin token o sin el rol

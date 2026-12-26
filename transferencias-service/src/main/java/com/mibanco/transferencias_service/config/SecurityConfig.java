@@ -33,6 +33,8 @@ public class SecurityConfig {
                 .requestMatchers("/actuator/health/**").permitAll()
                 .requestMatchers("/actuator/metrics/**").hasRole("ADMIN")
                 .requestMatchers("/api/v1/**").hasAnyRole("CLIENTE", "ADMIN")
+                .requestMatchers("/v3/api-docs", "/v3/api-docs/**", "/v3/api-docs.yaml",
+                                 "/swagger-ui/**", "/swagger-ui.html").permitAll()
                 .anyRequest().denyAll()
             )
             .oauth2ResourceServer(oauth2 -> oauth2
