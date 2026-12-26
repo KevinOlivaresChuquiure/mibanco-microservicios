@@ -31,8 +31,25 @@ jobs:
           chmod +x mvnw    # el archivo está en git sin permiso de ejecución
           ./mvnw -B verify
 
+  escanear:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Construir la imagen (solo para escanearla)
+        run: docker build -t cuentas-service:${{ github.sha }} Cuenta-service
+
+      - name: Escanear con Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25    # v0.36.0
+        with:
+          image-ref: cuentas-service:${{ github.sha }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"            # falla el job si encuentra algo crítico
+
   deploy:
-    needs: test                                         # solo si los tests pasaron
+    needs: [test, escanear]                             # solo si los tests y el escaneo pasaron
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
