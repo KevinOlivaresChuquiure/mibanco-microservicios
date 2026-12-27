@@ -1,0 +1,75 @@
+name: transferencias-service
+
+on:
+  push:
+    branches: [main]
+    paths: ["transferencias-service/**", ".github/workflows/transferencias-service.yml"]
+  pull_request:
+    paths: ["transferencias-service/**"]
+
+permissions:
+  id-token: write      # necesario para OIDC
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: transferencias-service
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Tests (unitarios y de integración)
+        run: |
+          chmod +x mvnw    # el archivo está en git sin permiso de ejecución
+          ./mvnw -B verify
+
+  escanear:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Construir la imagen (solo para escanearla)
+        run: docker build -t transferencias-service:${{ github.sha }} transferencias-service
+
+      - name: Escanear con Trivy
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25    # v0.36.0
+        with:
+          image-ref: transferencias-service:${{ github.sha }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"            # falla el job si encuentra algo crítico
+
+  deploy:
+    needs: [test, escanear]                             # solo si los tests y el escaneo pasaron
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Login en Azure (OIDC, sin contraseñas)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Construir la imagen en ACR
+        run: |
+          az acr build --registry ${{ vars.ACR_NAME }} \
+            --image transferencias-service:${{ github.sha }} \
+            transferencias-service
+
+      - name: Desplegar en Container Apps
+        run: |
+          az containerapp update --name transferencias-service \
+            --resource-group ${{ vars.AZURE_RG }} \
+            --image ${{ vars.ACR_NAME }}.azurecr.io/transferencias-service:${{ github.sha }}
