@@ -18,9 +18,16 @@ WORKDIR /app
 
 # No ejecutar como root (seguridad)
 RUN groupadd --system spring && useradd --system --gid spring spring
+
+# Agente de Application Insights
+ARG AI_AGENT_VERSION=3.7.5
+ADD --chown=spring:spring \
+    https://github.com/microsoft/ApplicationInsights-Java/releases/download/${AI_AGENT_VERSION}/applicationinsights-agent-${AI_AGENT_VERSION}.jar \
+    /app/applicationinsights-agent.jar
+
 USER spring
 
 COPY --from=build /app/target/*.jar app.jar
 
 EXPOSE 8080
-ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-jar", "app.jar"]
+ENTRYPOINT ["java", "-javaagent:/app/applicationinsights-agent.jar", "-XX:MaxRAMPercentage=75.0", "-jar", "app.jar"]
